@@ -1,0 +1,6 @@
+{
+  "name": "David & Ana — Controle Financeiro",
+  "description": "Aplicação completa de controle financeiro para casal com gestão mensal, parcelamentos automáticos, contas a pagar, investimentos, metas e panorama anual.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
