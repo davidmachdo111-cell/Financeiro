@@ -30,10 +30,14 @@ import {
   exportBackupJson,
   exportTransactionsCsv,
   fetchRemoteState,
+  loadDeviceOwner,
+  mergeFinanceStates,
   parseBackupJson,
+  pruneDeletedIds,
+  saveDeviceOwner,
   storageService,
   subscribeToRemoteState,
-  upsertRemoteState,
+  syncRemoteStateWithMerge,
 } from '../services/storageService';
 import { isSupabaseConfigured } from '../services/supabaseClient';
 import {
@@ -41,11 +45,14 @@ import {
   buildDebitTransaction,
   buildFixedTransactions,
   buildIncomeTransactions,
+  buildLoanTransactions,
   CreateCreditPayload,
   CreateDebitPayload,
   CreateFixedPayload,
   CreateIncomePayload,
+  CreateLoanPayload,
   deleteTransactionsWithScope,
+  getDeletedTransactionIdsWithScope,
   UpdateTransactionPatch,
   updateTransactionsWithScope,
 } from '../utils/installmentEngine';
@@ -77,6 +84,8 @@ interface FinanceContextValue {
   syncStatus: SyncStatus;
   isSupabaseEnabled: boolean;
   updateDefaultMonthMode: (mode: DefaultMonthMode) => void;
+  deviceOwner: IndividualPersonId | null;
+  setDeviceOwner: (owner: IndividualPersonId | null) => void;
 
   // Theme
   toggleTheme: () => void;
@@ -92,9 +101,11 @@ interface FinanceContextValue {
   addDebit: (payload: CreateDebitPayload) => void;
   addCredit: (payload: CreateCreditPayload) => void;
   addFixed: (payload: CreateFixedPayload) => void;
+  addLoan: (payload: CreateLoanPayload) => void;
   updateTransaction: (id: string, patch: UpdateTransactionPatch, scope?: EditScope) => void;
   deleteTransaction: (id: string, scope?: EditScope) => void;
   toggleFixedBillPaid: (transactionId: string) => void;
+  toggleTransactionPaid: (transactionId: string) => void;
   toggleCardInvoicePaid: (invoiceKey: string) => void;
 
   // Categories
@@ -163,17 +174,42 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [selectedYear, setSelectedYear] = useState<number>(initialPeriod.year);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
   const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
+  const [deviceOwner, setDeviceOwnerState] = useState<IndividualPersonId | null>(() =>
+    loadDeviceOwner()
+  );
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(
     isSupabaseConfigured ? 'syncing' : 'local'
   );
 
-  // Refs to prevent echo loops and track manual navigation before remote hydration
+  // Refs to prevent echo loops, detect remote version conflicts, and serialize pushes
   const clientIdRef = useRef<string>(generateId('client'));
   const isHydratedRef = useRef<boolean>(!isSupabaseConfigured);
   const skipNextPushRef = useRef<boolean>(false);
   const userChangedMonthRef = useRef<boolean>(false);
   const pushTimerRef = useRef<number | null>(null);
+  const lastKnownServerUpdatedAtRef = useRef<string | null>(null);
+  const hasPendingLocalChangesRef = useRef<boolean>(false);
+  const syncSeqRef = useRef<number>(0);
+  const latestStateRef = useRef<FinanceState>(state);
+  latestStateRef.current = state;
+
+  const withDeletedIds = useCallback(
+    (
+      prevDeleted: Record<string, string> | undefined,
+      idsToDelete: string[],
+      nowIso: string
+    ): Record<string, string> => {
+      const next = pruneDeletedIds(prevDeleted);
+      for (const delId of idsToDelete) {
+        if (delId) {
+          next[delId] = nowIso;
+        }
+      }
+      return next;
+    },
+    []
+  );
 
   const handleSetSelectedYear = useCallback((year: number) => {
     userChangedMonthRef.current = true;
@@ -230,31 +266,65 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      lastKnownServerUpdatedAtRef.current = result.updatedAt;
+
       if (result.state) {
-        skipNextPushRef.current = true;
-        setState((prev) => ({
-          ...result.state!,
-          // Keep device-local visual theme preference
-          theme: prev.theme,
-        }));
-        storageService.save({
+        const localSnapshot = latestStateRef.current;
+        const hasLocalOfflineData =
+          localSnapshot.transactions.length > 0 ||
+          localSnapshot.investments.length > 0 ||
+          localSnapshot.goals.length > 0 ||
+          Object.keys(localSnapshot.deletedIds ?? {}).length > 0 ||
+          Object.keys(localSnapshot.cardInvoicePayments ?? {}).length > 0;
+
+        const mergedRemote = hasLocalOfflineData
+          ? mergeFinanceStates(localSnapshot, result.state)
+          : { ...result.state, theme: localSnapshot.theme };
+
+        const remoteComparable = JSON.stringify({
           ...result.state,
-          theme: initialStateRef.current?.theme ?? result.state.theme,
+          theme: 'light',
         });
+        const mergedComparable = JSON.stringify({
+          ...mergedRemote,
+          theme: 'light',
+        });
+
+        const hasLocalAdditionsToPush = mergedComparable !== remoteComparable;
+        if (!hasLocalAdditionsToPush) {
+          skipNextPushRef.current = true;
+        }
+
+        setState((prev) => {
+          const next = { ...mergedRemote, theme: prev.theme };
+          storageService.save(next);
+          return next;
+        });
+
         if (!userChangedMonthRef.current) {
-          const remotePeriod = getInitialReferenceMonthYear(result.state.defaultMonthMode);
+          const remotePeriod = getInitialReferenceMonthYear(mergedRemote.defaultMonthMode);
           setSelectedYear(remotePeriod.year);
           setSelectedMonth(remotePeriod.month);
         }
         isHydratedRef.current = true;
-        setSyncStatus('synced');
+        setSyncStatus(hasLocalAdditionsToPush ? 'syncing' : 'synced');
       } else {
         // First time initializing household row in Supabase
-        const seedResult = await upsertRemoteState(
-          initialStateRef.current ?? storageService.load(),
-          clientId
+        const seedResult = await syncRemoteStateWithMerge(
+          latestStateRef.current,
+          clientId,
+          null
         );
         if (!isMounted) return;
+        lastKnownServerUpdatedAtRef.current = seedResult.serverUpdatedAt;
+        if (seedResult.ok && seedResult.merged) {
+          skipNextPushRef.current = true;
+          setState((prev) => {
+            const next = { ...seedResult.state, theme: prev.theme };
+            storageService.save(next);
+            return next;
+          });
+        }
         isHydratedRef.current = true;
         setSyncStatus(seedResult.ok ? 'synced' : 'error');
       }
@@ -264,21 +334,31 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
     const unsubscribe = subscribeToRemoteState({
       clientId,
-      onRemoteState: (remoteState) => {
+      onRemoteState: (remoteState, _eventType, serverUpdatedAt) => {
         if (!isMounted) return;
-        skipNextPushRef.current = true;
+        if (serverUpdatedAt) {
+          lastKnownServerUpdatedAtRef.current = serverUpdatedAt;
+        }
+        const pendingLocal = hasPendingLocalChangesRef.current;
+        if (!pendingLocal) {
+          skipNextPushRef.current = true;
+        }
         setState((prev) => {
-          const merged: FinanceState = {
-            ...remoteState,
+          const merged = mergeFinanceStates(prev, remoteState);
+          const next: FinanceState = {
+            ...merged,
             theme: prev.theme,
           };
-          storageService.save(merged);
-          return merged;
+          storageService.save(next);
+          return next;
         });
-        setSyncStatus('synced');
+        if (!pendingLocal) {
+          setSyncStatus('synced');
+        }
       },
       onRemoteDelete: () => {
         if (!isMounted) return;
+        lastKnownServerUpdatedAtRef.current = null;
         skipNextPushRef.current = true;
         setState((prev) => {
           const fresh = createInitialFinanceState(prev.theme, prev.defaultMonthMode);
@@ -289,7 +369,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       },
       onStatusChange: (status) => {
         if (!isMounted) return;
-        if (status === 'SUBSCRIBED' && isHydratedRef.current) {
+        if (status === 'SUBSCRIBED' && isHydratedRef.current && !hasPendingLocalChangesRef.current) {
           setSyncStatus('synced');
         } else if (status === 'ERROR') {
           setSyncStatus('error');
@@ -306,7 +386,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Persist to localStorage immediately and sync local changes to Supabase
+  // Persist to localStorage immediately and sync local changes with smart conflict merge
   useEffect(() => {
     storageService.save(state);
 
@@ -319,14 +399,51 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    const seq = ++syncSeqRef.current;
+    hasPendingLocalChangesRef.current = true;
     setSyncStatus('syncing');
+
     if (pushTimerRef.current !== null) {
       window.clearTimeout(pushTimerRef.current);
     }
 
     pushTimerRef.current = window.setTimeout(() => {
-      void upsertRemoteState(state, clientIdRef.current).then((res) => {
-        setSyncStatus(res.ok ? 'synced' : 'error');
+      const stateSnapshot = latestStateRef.current;
+      void syncRemoteStateWithMerge(
+        stateSnapshot,
+        clientIdRef.current,
+        lastKnownServerUpdatedAtRef.current
+      ).then((res) => {
+        // If newer local edits arrived while this sync was in-flight, keep the older
+        // server timestamp so the upcoming sync merges any concurrent remote changes.
+        if (seq !== syncSeqRef.current) {
+          return;
+        }
+
+        hasPendingLocalChangesRef.current = false;
+
+        if (!res.ok) {
+          setSyncStatus('error');
+          return;
+        }
+
+        if (res.serverUpdatedAt) {
+          lastKnownServerUpdatedAtRef.current = res.serverUpdatedAt;
+        }
+
+        if (res.merged) {
+          skipNextPushRef.current = true;
+          setState((prev) => {
+            const next: FinanceState = {
+              ...res.state,
+              theme: prev.theme,
+            };
+            storageService.save(next);
+            return next;
+          });
+        }
+
+        setSyncStatus('synced');
       });
     }, 250);
   }, [state]);
@@ -351,9 +468,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const updateDefaultMonthMode = useCallback(
     (mode: DefaultMonthMode) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         defaultMonthMode: mode,
+        settingsUpdatedAt: nowIso,
       }));
       const target = getInitialReferenceMonthYear(mode);
       notify(
@@ -363,6 +482,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       );
     },
     [notify]
+  );
+
+  const setDeviceOwner = useCallback(
+    (owner: IndividualPersonId | null) => {
+      setDeviceOwnerState(owner);
+      saveDeviceOwner(owner);
+      const label =
+        owner === null
+          ? 'Casal (sem padrão individual)'
+          : state.profiles.find((p) => p.id === owner)?.name ||
+            (owner === 'david' ? 'David' : 'Ana');
+      notify(`Este aparelho foi definido para ${label}.`, 'info');
+    },
+    [notify, state.profiles]
   );
 
   const openNewTransactionModal = useCallback((defaultType: TransactionType = 'debit') => {
@@ -446,6 +579,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [notify]
   );
 
+  const addLoan = useCallback(
+    (payload: CreateLoanPayload) => {
+      const created = buildLoanTransactions(payload);
+      setState((prev) => ({
+        ...prev,
+        transactions: [...prev.transactions, ...created],
+      }));
+      notify(
+        created.length > 1
+          ? `Empréstimo cadastrado (${created.length} parcelas: ${created[0].installmentLabel} até ${created[created.length - 1].installmentLabel}).`
+          : 'Parcela de empréstimo cadastrada.'
+      );
+    },
+    [notify]
+  );
+
   const updateTransaction = useCallback(
     (id: string, patch: UpdateTransactionPatch, scope: EditScope = 'single') => {
       setState((prev) => ({
@@ -465,10 +614,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteTransaction = useCallback(
     (id: string, scope: EditScope = 'single') => {
-      setState((prev) => ({
-        ...prev,
-        transactions: deleteTransactionsWithScope(prev.transactions, id, scope),
-      }));
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const deletedIds = getDeletedTransactionIdsWithScope(prev.transactions, id, scope);
+        return {
+          ...prev,
+          transactions: deleteTransactionsWithScope(prev.transactions, id, scope),
+          deletedIds: withDeletedIds(prev.deletedIds, deletedIds, nowIso),
+        };
+      });
       notify(
         scope === 'single'
           ? 'Lançamento excluído.'
@@ -477,28 +631,33 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             : 'Toda a série foi excluída.'
       );
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
-  const toggleFixedBillPaid = useCallback(
+  const toggleTransactionPaid = useCallback(
     (transactionId: string) => {
       let nextStatus = false;
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         transactions: prev.transactions.map((t) => {
           if (t.id !== transactionId) return t;
-          nextStatus = !t.isPaid;
-          return { ...t, isPaid: nextStatus };
+          const currentPaid = t.type === 'debit' ? t.isPaid !== false : Boolean(t.isPaid);
+          nextStatus = !currentPaid;
+          return { ...t, isPaid: nextStatus, updatedAt: nowIso };
         }),
       }));
-      notify(nextStatus ? 'Conta marcada como paga.' : 'Conta marcada como pendente.', 'info');
+      notify(nextStatus ? 'Marcado como pago.' : 'Marcado como pendente.', 'info');
     },
     [notify]
   );
 
+  const toggleFixedBillPaid = toggleTransactionPaid;
+
   const toggleCardInvoicePaid = useCallback(
     (invoiceKey: string) => {
       let nextStatus = false;
+      const nowIso = new Date().toISOString();
       setState((prev) => {
         nextStatus = !prev.cardInvoicePayments[invoiceKey];
         return {
@@ -506,6 +665,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           cardInvoicePayments: {
             ...prev.cardInvoicePayments,
             [invoiceKey]: nextStatus,
+          },
+          cardInvoicePaymentsUpdatedAt: {
+            ...(prev.cardInvoicePaymentsUpdatedAt ?? {}),
+            [invoiceKey]: nowIso,
           },
         };
       });
@@ -524,6 +687,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         name: trimmed,
         monthlyBudget: Math.max(0, Math.round(monthlyBudget * 100) / 100),
         color,
+        updatedAt: new Date().toISOString(),
       };
       setState((prev) => ({ ...prev, categories: [...prev.categories, newCat] }));
       notify(`Categoria "${trimmed}" criada.`);
@@ -533,9 +697,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const updateCategory = useCallback(
     (id: string, patch: Partial<Omit<Category, 'id'>>) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        categories: prev.categories.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        categories: prev.categories.map((c) =>
+          c.id === id ? { ...c, ...patch, updatedAt: nowIso } : c
+        ),
       }));
       notify('Categoria atualizada.');
     },
@@ -544,13 +711,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteCategory = useCallback(
     (id: string) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         categories: prev.categories.filter((c) => c.id !== id),
+        deletedIds: withDeletedIds(prev.deletedIds, [id], nowIso),
       }));
       notify('Categoria removida.', 'info');
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
   // --- Cards ---
@@ -560,6 +729,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         ...card,
         id: generateId('card'),
         name: card.name.trim(),
+        updatedAt: new Date().toISOString(),
       };
       setState((prev) => ({ ...prev, cards: [...prev.cards, created] }));
       notify(`Cartão "${created.name}" adicionado.`);
@@ -569,9 +739,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const updateCard = useCallback(
     (id: string, patch: Partial<Omit<CreditCard, 'id'>>) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        cards: prev.cards.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        cards: prev.cards.map((c) =>
+          c.id === id ? { ...c, ...patch, updatedAt: nowIso } : c
+        ),
       }));
       notify('Cartão atualizado.');
     },
@@ -580,13 +753,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteCard = useCallback(
     (id: string) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         cards: prev.cards.filter((c) => c.id !== id),
+        deletedIds: withDeletedIds(prev.deletedIds, [id], nowIso),
       }));
       notify('Cartão removido.', 'info');
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
   // --- Profiles ---
@@ -594,9 +769,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     (id: IndividualPersonId, name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        profiles: prev.profiles.map((p) => (p.id === id ? { ...p, name: trimmed } : p)),
+        profiles: prev.profiles.map((p) =>
+          p.id === id ? { ...p, name: trimmed, updatedAt: nowIso } : p
+        ),
       }));
       notify('Perfil atualizado.');
     },
@@ -614,12 +792,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       year: number;
       personId: PersonId;
     }) => {
+      const nowIso = new Date().toISOString();
       const created: Investment = {
         id: generateId('inv'),
         ...payload,
         description: payload.description.trim(),
         amount: Math.round(payload.amount * 100) / 100,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
       setState((prev) => ({
         ...prev,
@@ -632,10 +812,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const updateInvestment = useCallback(
     (id: string, patch: Partial<Omit<Investment, 'id' | 'createdAt'>>) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         investments: prev.investments.map((inv) =>
-          inv.id === id ? { ...inv, ...patch } : inv
+          inv.id === id ? { ...inv, ...patch, updatedAt: nowIso } : inv
         ),
       }));
       notify('Aporte atualizado.');
@@ -645,25 +826,29 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteInvestment = useCallback(
     (id: string) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         investments: prev.investments.filter((inv) => inv.id !== id),
+        deletedIds: withDeletedIds(prev.deletedIds, [id], nowIso),
       }));
       notify('Aporte removido.', 'info');
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
   // --- Goals ---
   const addGoal = useCallback(
     (payload: { name: string; targetAmount: number; targetDate: string }) => {
+      const nowIso = new Date().toISOString();
       const created: FinancialGoal = {
         id: generateId('goal'),
         name: payload.name.trim(),
         targetAmount: Math.round(payload.targetAmount * 100) / 100,
         targetDate: payload.targetDate,
         contributions: [],
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
       setState((prev) => ({ ...prev, goals: [...prev.goals, created] }));
       notify(`Meta "${created.name}" criada.`);
@@ -676,9 +861,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       id: string,
       patch: Partial<Pick<FinancialGoal, 'name' | 'targetAmount' | 'targetDate'>>
     ) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        goals: prev.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+        goals: prev.goals.map((g) =>
+          g.id === id ? { ...g, ...patch, updatedAt: nowIso } : g
+        ),
       }));
       notify('Meta atualizada.');
     },
@@ -687,27 +875,38 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteGoal = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        goals: prev.goals.filter((g) => g.id !== id),
-      }));
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const target = prev.goals.find((g) => g.id === id);
+        const idsToTombstone = [
+          id,
+          ...(target ? target.contributions.map((c) => c.id) : []),
+        ];
+        return {
+          ...prev,
+          goals: prev.goals.filter((g) => g.id !== id),
+          deletedIds: withDeletedIds(prev.deletedIds, idsToTombstone, nowIso),
+        };
+      });
       notify('Meta excluída.', 'info');
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
   const addGoalContribution = useCallback(
     (goalId: string, contribution: Omit<GoalContribution, 'id'>) => {
+      const nowIso = new Date().toISOString();
       const created: GoalContribution = {
         ...contribution,
         id: generateId('contrib'),
         amount: Math.round(contribution.amount * 100) / 100,
+        updatedAt: nowIso,
       };
       setState((prev) => ({
         ...prev,
         goals: prev.goals.map((g) =>
           g.id === goalId
-            ? { ...g, contributions: [...g.contributions, created] }
+            ? { ...g, updatedAt: nowIso, contributions: [...g.contributions, created] }
             : g
         ),
       }));
@@ -718,20 +917,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const deleteGoalContribution = useCallback(
     (goalId: string, contributionId: string) => {
+      const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         goals: prev.goals.map((g) =>
           g.id === goalId
             ? {
                 ...g,
+                updatedAt: nowIso,
                 contributions: g.contributions.filter((c) => c.id !== contributionId),
               }
             : g
         ),
+        deletedIds: withDeletedIds(prev.deletedIds, [contributionId], nowIso),
       }));
       notify('Aporte removido da meta.', 'info');
     },
-    [notify]
+    [notify, withDeletedIds]
   );
 
   // --- Backup / Reset ---
@@ -760,14 +962,28 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearAllData = useCallback(() => {
+    const nowIso = new Date().toISOString();
     const fresh = storageService.clear();
-    setState((prev) => ({
-      ...fresh,
-      theme: prev.theme,
-      defaultMonthMode: prev.defaultMonthMode,
-    }));
+    setState((prev) => {
+      const freshCategoryIds = new Set(fresh.categories.map((c) => c.id));
+      const freshCardIds = new Set(fresh.cards.map((c) => c.id));
+      const idsToTombstone: string[] = [
+        ...prev.transactions.map((t) => t.id),
+        ...prev.investments.map((inv) => inv.id),
+        ...prev.goals.flatMap((g) => [g.id, ...g.contributions.map((c) => c.id)]),
+        ...prev.categories.filter((c) => !freshCategoryIds.has(c.id)).map((c) => c.id),
+        ...prev.cards.filter((c) => !freshCardIds.has(c.id)).map((c) => c.id),
+      ];
+      return {
+        ...fresh,
+        theme: prev.theme,
+        defaultMonthMode: prev.defaultMonthMode,
+        settingsUpdatedAt: nowIso,
+        deletedIds: withDeletedIds(prev.deletedIds, idsToTombstone, nowIso),
+      };
+    });
     notify('Todos os dados foram limpos e o aplicativo foi zerado.', 'info');
-  }, [notify]);
+  }, [notify, withDeletedIds]);
 
   const value: FinanceContextValue = useMemo(
     () => ({
@@ -783,6 +999,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       syncStatus,
       isSupabaseEnabled: isSupabaseConfigured,
       updateDefaultMonthMode,
+      deviceOwner,
+      setDeviceOwner,
       toggleTheme,
       txModal,
       openNewTransactionModal,
@@ -792,9 +1010,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       addDebit,
       addCredit,
       addFixed,
+      addLoan,
       updateTransaction,
       deleteTransaction,
       toggleFixedBillPaid,
+      toggleTransactionPaid,
       toggleCardInvoicePaid,
       addCategory,
       updateCategory,
@@ -829,6 +1049,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       personFilter,
       syncStatus,
       updateDefaultMonthMode,
+      deviceOwner,
+      setDeviceOwner,
       toggleTheme,
       txModal,
       openNewTransactionModal,
@@ -838,9 +1060,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       addDebit,
       addCredit,
       addFixed,
+      addLoan,
       updateTransaction,
       deleteTransaction,
       toggleFixedBillPaid,
+      toggleTransactionPaid,
       toggleCardInvoicePaid,
       addCategory,
       updateCategory,

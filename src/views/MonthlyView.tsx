@@ -13,10 +13,14 @@ import {
 } from 'recharts';
 import {
   ArrowDownLeft,
+  ArrowRight,
   ArrowUpRight,
+  Check,
   CreditCard as CreditCardIcon,
+  Landmark,
   Pencil,
   PieChart as PieChartIcon,
+  Radar,
   Receipt,
   Repeat,
   Search,
@@ -27,6 +31,9 @@ import { useFinance } from '../context/FinanceContext';
 import { EditScope, MonthlySubTab, Transaction, TransactionType } from '../types/finance';
 import {
   getBudgetVsActualByCategory,
+  getCardInvoiceKey,
+  getCashReliefRadar,
+  getLoanRemainingSummary,
   getMonthlySummary,
   getMonthTransactions,
   getPaymentMethodBreakdown,
@@ -56,6 +63,7 @@ const TYPE_LABEL: Record<TransactionType, string> = {
   debit: 'Débito / Pix',
   credit: 'Cartão de Crédito',
   fixed: 'Conta Fixa',
+  loan: 'Empréstimo',
 };
 
 export function MonthlyView() {
@@ -68,6 +76,8 @@ export function MonthlyView() {
     openNewTransactionModal,
     openEditTransactionModal,
     deleteTransaction,
+    toggleTransactionPaid,
+    toggleCardInvoicePaid,
   } = useFinance();
 
   const [subTab, setSubTab] = useState<MonthlySubTab>('overview');
@@ -96,6 +106,11 @@ export function MonthlyView() {
     [state, selectedYear, selectedMonth, personFilter]
   );
 
+  const radarPreview = useMemo(
+    () => getCashReliefRadar(state, selectedYear, selectedMonth, personFilter, 6),
+    [state, selectedYear, selectedMonth, personFilter]
+  );
+
   const categoryMap = useMemo(
     () => new Map(state.categories.map((c) => [c.id, c.name])),
     [state.categories]
@@ -118,6 +133,7 @@ export function MonthlyView() {
             t.description.toLowerCase().includes(q) ||
             catName.includes(q) ||
             cardName.includes(q) ||
+            TYPE_LABEL[t.type].toLowerCase().includes(q) ||
             (t.installmentLabel && t.installmentLabel.includes(q));
           if (!match) return false;
         }
@@ -138,6 +154,49 @@ export function MonthlyView() {
     if (!deleteTarget) return;
     deleteTransaction(deleteTarget.id, scope);
     setDeleteTarget(null);
+  };
+
+  const getTxPaidState = (tx: Transaction): { canToggle: boolean; isPaid: boolean; label: string } => {
+    if (tx.type === 'income') {
+      return { canToggle: false, isPaid: true, label: 'Recebido' };
+    }
+    if (tx.type === 'credit' || (tx.type === 'fixed' && tx.paymentMethod === 'credit')) {
+      const invoiceKey = tx.cardId
+        ? getCardInvoiceKey(tx.cardId, tx.billingYear, tx.billingMonth)
+        : '';
+      const paid = invoiceKey ? Boolean(state.cardInvoicePayments[invoiceKey]) : false;
+      return {
+        canToggle: Boolean(invoiceKey),
+        isPaid: paid,
+        label: paid ? 'Fatura paga' : 'Fatura aberta',
+      };
+    }
+    if (tx.type === 'debit') {
+      const paid = tx.isPaid !== false;
+      return {
+        canToggle: true,
+        isPaid: paid,
+        label: paid ? 'Pago' : 'Pendente',
+      };
+    }
+    // fixed (debit) & loan
+    const paid = Boolean(tx.isPaid);
+    return {
+      canToggle: true,
+      isPaid: paid,
+      label: paid ? 'Pago' : 'Pendente',
+    };
+  };
+
+  const handleQuickTogglePaid = (tx: Transaction) => {
+    if (tx.type === 'income') return;
+    if (tx.type === 'credit' || (tx.type === 'fixed' && tx.paymentMethod === 'credit')) {
+      if (tx.cardId) {
+        toggleCardInvoicePaid(getCardInvoiceKey(tx.cardId, tx.billingYear, tx.billingMonth));
+      }
+      return;
+    }
+    toggleTransactionPaid(tx.id);
   };
 
   const statusBarColor = (status: string) => {
@@ -183,11 +242,11 @@ export function MonthlyView() {
         : 'Resumo financeiro atualizado em tempo real';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header Row: Month Label + Person Filter */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
         <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {MONTHS_FULL[selectedMonth]} de {selectedYear}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -197,56 +256,65 @@ export function MonthlyView() {
         <PersonFilterBar />
       </div>
 
-      {/* 4 KPI Cards */}
-      <section aria-label="Indicadores do mês" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 4 KPI Cards — Compact 2x2 on Mobile, 2-col on Tablet, 4-col on Desktop */}
+      <section
+        aria-label="Indicadores do mês"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4"
+      >
         {/* Total de Entradas */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total de Entradas
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+              Entradas
             </span>
-            <ArrowDownLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <ArrowDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-2">
+          <div className="text-base sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 sm:mt-2 truncate">
             {formatBRL(summary.totalIncome)}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+          <div className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 mt-2">
             Receitas e recebimentos do mês
           </div>
         </div>
 
         {/* Total de Gastos */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total de Gastos
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+              Gastos
             </span>
-            <ArrowUpRight className="w-4 h-4 text-slate-400" />
+            <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 shrink-0" />
           </div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-2">
+          <div className="text-base sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 sm:mt-2 truncate">
             {formatBRL(summary.totalExpenses)}
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-2">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5 sm:mt-2">
             <span>Fixos {formatBRLCompact(summary.fixedExpenses)}</span>
+            {summary.loanExpenses > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Emprést. {formatBRLCompact(summary.loanExpenses)}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
-            <span>Débito {formatBRLCompact(summary.debitExpenses)}</span>
+            <span>Déb. {formatBRLCompact(summary.debitExpenses)}</span>
             <span aria-hidden="true">·</span>
-            <span>Crédito {formatBRLCompact(summary.creditExpenses)}</span>
+            <span>Créd. {formatBRLCompact(summary.creditExpenses)}</span>
           </div>
         </div>
 
         {/* Total Investido */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total Investido
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+              Investido
             </span>
-            <PieChartIcon className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            <PieChartIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-600 dark:text-teal-400 shrink-0" />
           </div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-2">
+          <div className="text-base sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 sm:mt-2 truncate">
             {formatBRL(summary.totalInvested)}
           </div>
-          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-2">
+          <div className="hidden sm:block text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-2">
             {summary.goalContributions > 0
               ? `Aportes ${formatBRLCompact(summary.investmentsDirect)} · Metas ${formatBRLCompact(summary.goalContributions)}`
               : 'Aportes em reservas e metas'}
@@ -254,13 +322,13 @@ export function MonthlyView() {
         </div>
 
         {/* Saldo Livre */}
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
               Saldo Livre
             </span>
             <span
-              className={`text-xs font-medium ${
+              className={`text-[11px] sm:text-xs font-medium shrink-0 ${
                 summary.freeBalance < 0
                   ? 'text-red-600 dark:text-red-400'
                   : summary.freeBalance > 0
@@ -276,7 +344,7 @@ export function MonthlyView() {
             </span>
           </div>
           <div
-            className={`text-2xl font-bold font-mono tabular-nums mt-2 ${
+            className={`text-base sm:text-2xl font-bold font-mono tabular-nums mt-1.5 sm:mt-2 truncate ${
               summary.freeBalance < 0
                 ? 'text-red-600 dark:text-red-400'
                 : summary.freeBalance > 0
@@ -286,7 +354,7 @@ export function MonthlyView() {
           >
             {formatBRL(summary.freeBalance)}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+          <div className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 mt-2">
             Entradas menos gastos e investimentos
           </div>
         </div>
@@ -294,7 +362,7 @@ export function MonthlyView() {
 
       {/* Internal Month Sub-tabs */}
       <div className="border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-6 overflow-x-auto no-scrollbar" role="tablist">
+        <div className="flex items-center gap-5 sm:gap-6 overflow-x-auto no-scrollbar" role="tablist">
           {SUB_TABS.map((tab) => {
             const active = subTab === tab.id;
             return (
@@ -304,7 +372,7 @@ export function MonthlyView() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSubTab(tab.id)}
-                className={`pb-3 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                className={`pb-2.5 sm:pb-3 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
                   active
                     ? 'border-teal-700 dark:border-teal-500 text-teal-800 dark:text-teal-300'
                     : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -317,11 +385,11 @@ export function MonthlyView() {
         </div>
       </div>
 
-      {/* Sub-tab 1: Resumo & Gráficos */}
+      {/* Sub-tab 1: Resumo & Gráficos (2-col on Tablet, 12-col split on Desktop) */}
       {subTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
           {/* Left: Orçado x Gasto por Categoria */}
-          <div className="lg:col-span-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+          <div className="md:col-span-1 lg:col-span-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -344,13 +412,12 @@ export function MonthlyView() {
               <EmptyState
                 icon={<SlidersHorizontal className="w-5 h-5" />}
                 title={`Nenhum gasto lançado em ${MONTHS_FULL[selectedMonth]}`}
-                description="Clique em + Novo Lançamento para registrar suas despesas ou defina tetos mensais por categoria nas Configurações."
+                description="Clique no botão + para registrar suas despesas ou defina tetos mensais por categoria nas Configurações."
                 actionLabel="Novo Lançamento"
                 onAction={() => openNewTransactionModal('debit')}
               />
             ) : (
               <div className="space-y-6">
-                {/* Horizontal Recharts BarChart */}
                 <div style={{ height: Math.max(220, budgetRows.length * 46) }}>
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
@@ -374,7 +441,7 @@ export function MonthlyView() {
                       <YAxis
                         type="category"
                         dataKey="categoryName"
-                        width={124}
+                        width={116}
                         tick={{ fontSize: 12, fill: axisTickColor }}
                         axisLine={false}
                         tickLine={false}
@@ -445,7 +512,7 @@ export function MonthlyView() {
           </div>
 
           {/* Right: Forma de Pagamento (Donut) */}
-          <div className="lg:col-span-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+          <div className="md:col-span-1 lg:col-span-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6">
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Forma de Pagamento
             </h3>
@@ -519,6 +586,97 @@ export function MonthlyView() {
               </div>
             )}
           </div>
+
+          {/* Bottom Full-Width Compact Card: Radar de Alívio & Comprometimento */}
+          {(() => {
+            const currentMonthRadar = radarPreview.months[0];
+            const pct = currentMonthRadar?.commitmentPercent ?? null;
+            const statusLabel =
+              pct === null
+                ? 'Sem renda cadastrada'
+                : pct >= 70
+                  ? 'Comprometimento alto'
+                  : pct >= 50
+                    ? 'Comprometimento moderado'
+                    : 'Comprometimento controlado';
+            const statusColor =
+              pct === null
+                ? 'text-slate-500 dark:text-slate-400'
+                : pct >= 70
+                  ? 'text-red-600 dark:text-red-400'
+                  : pct >= 50
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-emerald-700 dark:text-emerald-400';
+
+            return (
+              <div className="md:col-span-2 lg:col-span-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <Radar className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Radar de Alívio & Comprometimento
+                    </h3>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      ·
+                    </span>
+                    <span className={`text-xs font-medium ${statusColor}`}>{statusLabel}</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    <span>
+                      Comprometido neste mês:{' '}
+                      <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatBRL(currentMonthRadar?.committedAmount ?? 0)}
+                      </strong>
+                      {pct !== null && (
+                        <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {' '}
+                          ({pct.toFixed(1)}% da renda)
+                        </span>
+                      )}
+                    </span>
+
+                    {radarPreview.nextReliefEvent ? (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                          Próximo alívio em{' '}
+                          <span className="font-mono">
+                            {radarPreview.nextReliefEvent.reliefLabel}
+                          </span>
+                          : libera{' '}
+                          <span className="font-mono tabular-nums">
+                            +{formatBRL(radarPreview.nextReliefEvent.monthlyAmount)}/mês
+                          </span>{' '}
+                          (fim de {radarPreview.nextReliefEvent.description})
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Nenhuma parcela ou empréstimo ativo no momento
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('annual')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/70 hover:bg-teal-100 dark:hover:bg-teal-950/70 transition-colors shrink-0 cursor-pointer"
+                >
+                  <span>Ver projeção 6–12 meses</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -529,7 +687,7 @@ export function MonthlyView() {
       {subTab === 'transactions' && (
         <div className="space-y-4">
           {/* Search & Filters */}
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -537,45 +695,48 @@ export function MonthlyView() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar por descrição, categoria, cartão ou parcela..."
-                className="w-full pl-10 pr-4 py-2.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                className="w-full pl-10 pr-4 py-2.5 rounded-lg text-base sm:text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
               />
             </div>
 
-            <select
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value as 'all' | TransactionType)}
-              aria-label="Filtrar por tipo"
-              className="px-3.5 py-2.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-600"
-            >
-              <option value="all">Todos os tipos</option>
-              <option value="income">Entradas</option>
-              <option value="debit">Débito / Pix</option>
-              <option value="credit">Cartão de Crédito</option>
-              <option value="fixed">Contas Fixas</option>
-            </select>
+            <div className="grid grid-cols-2 sm:flex gap-2.5 sm:gap-3">
+              <select
+                value={filterType}
+                onChange={(e) => setFilterType(e.target.value as 'all' | TransactionType)}
+                aria-label="Filtrar por tipo"
+                className="px-3 py-2.5 rounded-lg text-base sm:text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-600"
+              >
+                <option value="all">Todos os tipos</option>
+                <option value="income">Entradas</option>
+                <option value="debit">Débito / Pix</option>
+                <option value="credit">Cartão de Crédito</option>
+                <option value="fixed">Contas Fixas</option>
+                <option value="loan">Empréstimos</option>
+              </select>
 
-            <select
-              value={filterCategory}
-              onChange={(e) => setFilterCategory(e.target.value)}
-              aria-label="Filtrar por categoria"
-              className="px-3.5 py-2.5 rounded-lg text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-600"
-            >
-              <option value="all">Todas as categorias</option>
-              {state.categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
+              <select
+                value={filterCategory}
+                onChange={(e) => setFilterCategory(e.target.value)}
+                aria-label="Filtrar por categoria"
+                className="px-3 py-2.5 rounded-lg text-base sm:text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-teal-600"
+              >
+                <option value="all">Todas categorias</option>
+                {state.categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {/* Transactions Table / List */}
+          {/* Transactions List (Mobile Cards + Desktop Table) */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             {monthTxs.length === 0 ? (
               <EmptyState
                 icon={<Receipt className="w-5 h-5" />}
                 title={`Nenhum lançamento em ${MONTHS_FULL[selectedMonth]}`}
-                description="Adicione entradas, despesas no débito/Pix, compras parceladas no cartão ou contas fixas."
+                description="Adicione entradas, despesas no débito/Pix, compras parceladas, contas fixas ou empréstimos."
                 actionLabel="Novo Lançamento"
                 onAction={() => openNewTransactionModal('debit')}
               />
@@ -584,78 +745,98 @@ export function MonthlyView() {
                 Nenhum lançamento encontrado com os filtros aplicados.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
-                      <th className="py-3 px-4">Data</th>
-                      <th className="py-3 px-4">Descrição</th>
-                      <th className="py-3 px-4 hidden md:table-cell">Categoria</th>
-                      <th className="py-3 px-4 hidden sm:table-cell">Pagamento / Origem</th>
-                      <th className="py-3 px-4 hidden lg:table-cell">Pessoa</th>
-                      <th className="py-3 px-4 text-right">Valor</th>
-                      <th className="py-3 px-4 text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                    {filteredTxs.map((tx) => {
-                      const isIncome = tx.type === 'income';
-                      const catName = tx.categoryId
-                        ? categoryMap.get(tx.categoryId) || 'Sem categoria'
-                        : 'Receita';
-                      const origin =
-                        tx.type === 'credit' ||
-                        (tx.type === 'fixed' && tx.paymentMethod === 'credit')
-                          ? cardMap.get(tx.cardId || '') || 'Cartão de Crédito'
-                          : TYPE_LABEL[tx.type];
+              <>
+                {/* Mobile Native Touch List (< 768px) */}
+                <ul className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredTxs.map((tx) => {
+                    const isIncome = tx.type === 'income';
+                    const isLoan = tx.type === 'loan';
+                    const paidInfo = getTxPaidState(tx);
+                    const loanSummary = isLoan ? getLoanRemainingSummary(state, tx) : null;
+                    const catName = tx.categoryId
+                      ? categoryMap.get(tx.categoryId) || 'Sem categoria'
+                      : isIncome
+                        ? 'Receita'
+                        : isLoan
+                          ? 'Empréstimo'
+                          : 'Sem categoria';
+                    const origin =
+                      tx.type === 'credit' ||
+                      (tx.type === 'fixed' && tx.paymentMethod === 'credit')
+                        ? cardMap.get(tx.cardId || '') || 'Cartão de Crédito'
+                        : TYPE_LABEL[tx.type];
 
-                      return (
-                        <tr
-                          key={tx.id}
-                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
-                        >
-                          <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {formatDateBR(tx.date)}
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                              {tx.type === 'credit' && (
-                                <CreditCardIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              )}
-                              {tx.type === 'fixed' && (
-                                <Repeat className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              )}
-                              <span className="truncate max-w-[220px] sm:max-w-xs">
-                                {tx.description}
+                    return (
+                      <li
+                        key={tx.id}
+                        className={`px-3.5 py-3 flex items-center gap-2.5 transition-colors ${
+                          paidInfo.canToggle && paidInfo.isPaid && (tx.type === 'fixed' || tx.type === 'loan')
+                            ? 'bg-emerald-50/50 dark:bg-emerald-950/15'
+                            : ''
+                        }`}
+                      >
+                        {/* 1-Tap Paid Checkbox */}
+                        {paidInfo.canToggle ? (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={paidInfo.isPaid}
+                            aria-label={`Alternar pago para ${tx.description}`}
+                            onClick={() => handleQuickTogglePaid(tx)}
+                            className="w-9 h-9 -ml-1 flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <span
+                              className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                                paidInfo.isPaid
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              {paidInfo.isPaid && <Check className="w-3 h-3 stroke-[2.5]" />}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="w-7 h-7 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isLoan && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70">
+                                <Landmark className="w-2.5 h-2.5" />
+                                Empréstimo
                               </span>
+                            )}
+                            <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {tx.description}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            <span className="font-mono">{formatDateBR(tx.date)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{catName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{origin}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{getPersonLabel(tx.personId, state.profiles)}</span>
+                          </div>
+
+                          {tx.installmentLabel && (
+                            <div className="text-[11px] font-mono mt-0.5 text-teal-700 dark:text-teal-400">
+                              Parcela {tx.installmentLabel}
+                              {loanSummary && loanSummary.remainingInstallments > 0
+                                ? ` · Restante ${formatBRL(loanSummary.remainingTotalAmount)}`
+                                : ''}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
-                              {tx.installmentLabel && (
-                                <span className="font-mono text-teal-700 dark:text-teal-400 font-medium">
-                                  Parcela {tx.installmentLabel}
-                                </span>
-                              )}
-                              {tx.installmentLabel && <span aria-hidden="true">·</span>}
-                              <span className="md:hidden">{catName}</span>
-                              <span className="md:hidden" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="lg:hidden">
-                                {getPersonLabel(tx.personId, state.profiles)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 hidden md:table-cell whitespace-nowrap">
-                            {catName}
-                          </td>
-                          <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 hidden sm:table-cell whitespace-nowrap">
-                            {origin}
-                          </td>
-                          <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 hidden lg:table-cell whitespace-nowrap">
-                            {getPersonLabel(tx.personId, state.profiles)}
-                          </td>
-                          <td
-                            className={`py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <div
+                            className={`text-sm font-mono tabular-nums font-semibold ${
                               isIncome
                                 ? 'text-emerald-600 dark:text-emerald-400'
                                 : 'text-slate-900 dark:text-slate-100'
@@ -663,33 +844,190 @@ export function MonthlyView() {
                           >
                             {isIncome ? '+ ' : '- '}
                             {formatBRL(tx.amount)}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditTransactionModal(tx)}
-                                aria-label={`Editar ${tx.description}`}
-                                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(tx)}
-                                aria-label={`Excluir ${tx.description}`}
-                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditTransactionModal(tx)}
+                              aria-label={`Editar ${tx.description}`}
+                              className="p-1.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(tx)}
+                              aria-label={`Excluir ${tx.description}`}
+                              className="p-1.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {/* Tablet & Desktop Table (>= 768px) */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
+                        <th className="py-3 px-4 w-12 text-center">Pago</th>
+                        <th className="py-3 px-4">Data</th>
+                        <th className="py-3 px-4">Descrição</th>
+                        <th className="py-3 px-4">Categoria</th>
+                        <th className="py-3 px-4">Pagamento / Origem</th>
+                        <th className="py-3 px-4 hidden lg:table-cell">Pessoa</th>
+                        <th className="py-3 px-4 text-right">Valor</th>
+                        <th className="py-3 px-4 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                      {filteredTxs.map((tx) => {
+                        const isIncome = tx.type === 'income';
+                        const isLoan = tx.type === 'loan';
+                        const paidInfo = getTxPaidState(tx);
+                        const loanSummary = isLoan ? getLoanRemainingSummary(state, tx) : null;
+                        const catName = tx.categoryId
+                          ? categoryMap.get(tx.categoryId) || 'Sem categoria'
+                          : isIncome
+                            ? 'Receita'
+                            : isLoan
+                              ? 'Empréstimo'
+                              : 'Sem categoria';
+                        const origin =
+                          tx.type === 'credit' ||
+                          (tx.type === 'fixed' && tx.paymentMethod === 'credit')
+                            ? cardMap.get(tx.cardId || '') || 'Cartão de Crédito'
+                            : TYPE_LABEL[tx.type];
+
+                        return (
+                          <tr
+                            key={tx.id}
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="py-3 px-4 text-center">
+                              {paidInfo.canToggle ? (
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={paidInfo.isPaid}
+                                  title={paidInfo.label}
+                                  aria-label={`${paidInfo.label}: ${tx.description}`}
+                                  onClick={() => handleQuickTogglePaid(tx)}
+                                  className="inline-flex items-center justify-center w-6 h-6 cursor-pointer"
+                                >
+                                  <span
+                                    className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                                      paidInfo.isPaid
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 hover:border-teal-600'
+                                    }`}
+                                  >
+                                    {paidInfo.isPaid && (
+                                      <Check className="w-3 h-3 stroke-[2.5]" />
+                                    )}
+                                  </span>
+                                </button>
+                              ) : (
+                                <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {formatDateBR(tx.date)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                                {tx.type === 'credit' && (
+                                  <CreditCardIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                {tx.type === 'fixed' && (
+                                  <Repeat className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                {isLoan && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 shrink-0">
+                                    <Landmark className="w-3 h-3" />
+                                    Empréstimo
+                                  </span>
+                                )}
+                                <span className="truncate max-w-[220px] xl:max-w-xs">
+                                  {tx.description}
+                                </span>
+                              </div>
+                              {tx.installmentLabel && (
+                                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                                  <span
+                                    className={`font-mono font-medium ${
+                                      isLoan
+                                        ? 'text-indigo-700 dark:text-indigo-300'
+                                        : 'text-teal-700 dark:text-teal-400'
+                                    }`}
+                                  >
+                                    Parcela {tx.installmentLabel}
+                                  </span>
+                                  {loanSummary && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono text-[11px]">
+                                        {loanSummary.remainingInstallments > 0
+                                          ? `Faltam ${loanSummary.remainingInstallments} · Restante ${formatBRL(loanSummary.remainingTotalAmount)}`
+                                          : 'Quitado'}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {catName}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {origin}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 hidden lg:table-cell whitespace-nowrap">
+                              {getPersonLabel(tx.personId, state.profiles)}
+                            </td>
+                            <td
+                              className={`py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                                isIncome
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {isIncome ? '+ ' : '- '}
+                              {formatBRL(tx.amount)}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditTransactionModal(tx)}
+                                  aria-label={`Editar ${tx.description}`}
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(tx)}
+                                  aria-label={`Excluir ${tx.description}`}
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>

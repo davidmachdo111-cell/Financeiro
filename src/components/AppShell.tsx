@@ -138,7 +138,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (> 1024px) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white dark:bg-[#0F1523] border-r border-slate-200 dark:border-slate-800/90 z-30">
         {/* Brand */}
         <div className="h-16 px-6 flex items-center gap-3 border-b border-slate-200 dark:border-slate-800/90 shrink-0">
@@ -201,22 +201,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
-        {/* Sticky Top Header + 12-Month Strip */}
+        {/* Sticky Top Header + Tablet Nav + 12-Month Strip */}
         <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#0F1523]/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800/90">
           {/* Top Row */}
-          <div className="h-14 sm:h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
-            {/* Left: Mobile Brand or Desktop Section Title */}
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="h-13 sm:h-15 px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-3">
+            {/* Left: Brand (Mobile/Tablet) or Section Title */}
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="lg:hidden w-7 h-7 rounded-lg bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
                 <Wallet className="w-3.5 h-3.5" />
               </div>
-              <div className="min-w-0 flex items-center gap-2.5">
+              <div className="min-w-0 flex items-center gap-2">
                 <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {currentNav.label}
                 </h1>
                 <span
                   aria-hidden="true"
-                  className="lg:hidden text-slate-300 dark:text-slate-700 hidden xs:inline sm:inline"
+                  className="lg:hidden text-slate-300 dark:text-slate-700"
                 >
                   ·
                 </span>
@@ -230,15 +230,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
 
-            {/* Right: Year Selector + Theme Toggle + Primary CTA */}
-            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {/* Right: Year Selector + Theme Toggle + Primary CTA (Tablet & Desktop) */}
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {/* Year Selector */}
               <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                 <button
                   type="button"
                   onClick={() => setSelectedYear(selectedYear - 1)}
                   aria-label="Ano anterior"
-                  className="p-1.5 sm:p-2 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                  className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -249,7 +249,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => setSelectedYear(selectedYear + 1)}
                   aria-label="Próximo ano"
-                  className="p-1.5 sm:p-2 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                  className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -263,7 +263,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   state.theme === 'dark' ? 'Alternar para modo claro' : 'Alternar para modo escuro'
                 }
                 title={state.theme === 'dark' ? 'Modo Claro' : 'Modo Escuro'}
-                className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-2.5 sm:p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 {state.theme === 'dark' ? (
                   <Sun className="w-4 h-4" />
@@ -272,18 +272,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               </button>
 
-              {/* Primary CTA */}
+              {/* Primary CTA (Tablet & Desktop; Mobile uses dedicated Floating Action Button) */}
               <button
                 type="button"
                 onClick={() => openNewTransactionModal('debit')}
-                className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden md:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span className="hidden sm:inline">Novo Lançamento</span>
-                <span className="sm:hidden">Lançar</span>
+                <span>Novo Lançamento</span>
               </button>
             </div>
           </div>
+
+          {/* Tablet Horizontal Navigation (768px to 1024px) */}
+          <nav
+            aria-label="Navegação tablet"
+            className="hidden md:flex lg:hidden items-center gap-1 px-6 py-1.5 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto no-scrollbar"
+          >
+            {NAV_ITEMS.map((item) => {
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
           {/* 12-Month Selector Strip */}
           <div className="px-3 sm:px-6 lg:px-8 border-t border-slate-100 dark:border-slate-800/80">
@@ -317,15 +341,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
+        <main className="flex-1 w-full max-w-[1320px] mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 pb-28 md:pb-10">
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Floating Action Button (< 768px) */}
+      <button
+        type="button"
+        onClick={() => openNewTransactionModal('debit')}
+        aria-label="Novo lançamento"
+        className="md:hidden fixed right-4 bottom-18 z-30 w-13 h-13 rounded-full bg-teal-700 hover:bg-teal-800 active:scale-95 dark:bg-teal-600 dark:hover:bg-teal-500 text-white shadow-lg shadow-teal-950/25 flex items-center justify-center transition-transform cursor-pointer"
+      >
+        <Plus className="w-6 h-6 stroke-[2.25]" />
+      </button>
+
+      {/* Mobile Bottom Navigation Bar (< 768px) */}
       <nav
         aria-label="Navegação móvel"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0F1523]/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0F1523]/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-6 h-14">
           {NAV_ITEMS.map((item) => {

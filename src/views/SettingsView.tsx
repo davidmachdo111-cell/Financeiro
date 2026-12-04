@@ -46,6 +46,8 @@ export function SettingsView() {
     syncStatus,
     isSupabaseEnabled,
     updateDefaultMonthMode,
+    deviceOwner,
+    setDeviceOwner,
     addCategory,
     updateCategory,
     deleteCategory,
@@ -189,7 +191,75 @@ export function SettingsView() {
         </p>
       </div>
 
-      {/* Section 0: Preferências de Navegação (Mês padrão ao abrir o site) */}
+      {/* Section 0A: Quem está usando este aparelho (salvo localmente) */}
+      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <div>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Quem está usando este aparelho
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Salvo apenas neste dispositivo — pré-seleciona automaticamente o responsável ao abrir um novo lançamento
+          </p>
+        </div>
+
+        <div
+          className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+          role="radiogroup"
+          aria-label="Quem está usando este aparelho"
+        >
+          {(
+            [
+              {
+                id: 'david' as IndividualPersonId | null,
+                title: davidProfile?.name || 'David',
+                description: 'Pré-seleciona este perfil e seu cartão',
+              },
+              {
+                id: 'ana' as IndividualPersonId | null,
+                title: anaProfile?.name || 'Ana',
+                description: 'Pré-seleciona este perfil e seu cartão',
+              },
+              {
+                id: null as IndividualPersonId | null,
+                title: 'Casal (Sem padrão)',
+                description: 'Abre novos lançamentos como Casal',
+              },
+            ] as const
+          ).map((option) => {
+            const active = deviceOwner === option.id;
+            return (
+              <button
+                key={String(option.id)}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => setDeviceOwner(option.id)}
+                className={`text-left px-4 py-3.5 rounded-xl border transition-colors cursor-pointer ${
+                  active
+                    ? 'border-teal-700 dark:border-teal-500 bg-teal-50/70 dark:bg-teal-950/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-950/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {option.title}
+                  </span>
+                  {active && (
+                    <span className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                      Ativo
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {option.description}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 0B: Preferências de Navegação (Mês padrão ao abrir o site) */}
       <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div>
           <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">

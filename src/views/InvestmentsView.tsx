@@ -33,6 +33,8 @@ export function InvestmentsView() {
     selectedYear,
     selectedMonth,
     personFilter,
+    deviceOwner,
+    syncStatus,
     addInvestment,
     deleteInvestment,
   } = useFinance();
@@ -76,13 +78,14 @@ export function InvestmentsView() {
     setAmountInput('');
     setMonth(selectedMonth);
     setYear(selectedYear);
-    setPersonId(personFilter === 'all' ? 'casal' : personFilter);
+    setPersonId(personFilter === 'all' ? (deviceOwner ?? 'casal') : personFilter);
     setError('');
     setModalOpen(true);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (syncStatus === 'syncing') return;
     const numericAmount = parseMoneyInput(amountInput);
     if (!description.trim()) {
       setError('Informe uma descrição para o aporte (ex.: Tesouro Selic, CDB Liquidez).');
@@ -131,7 +134,7 @@ export function InvestmentsView() {
       </div>
 
       {/* 4 Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Total Acumulado
@@ -444,9 +447,10 @@ export function InvestmentsView() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                  disabled={syncStatus === 'syncing'}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  Salvar Aporte
+                  {syncStatus === 'syncing' ? 'Salvando...' : 'Salvar Aporte'}
                 </button>
               </div>
             </form>

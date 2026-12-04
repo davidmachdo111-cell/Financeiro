@@ -216,9 +216,11 @@ export function createInitialFinanceState(
     cards: DEFAULT_CARDS.map((c) => ({ ...c })),
     transactions: [],
     cardInvoicePayments: {},
+    cardInvoicePaymentsUpdatedAt: {},
     investments: [],
     goals: [],
     theme,
     defaultMonthMode,
+    deletedIds: {},
   };
 }

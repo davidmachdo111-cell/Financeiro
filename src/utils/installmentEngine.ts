@@ -48,6 +48,18 @@ export interface CreateFixedPayload {
   repeatNextMonths: boolean;
 }
 
+export interface CreateLoanPayload {
+  description: string;
+  amount: number;
+  totalInstallments: number;
+  startInstallment: number;
+  dueDay: number;
+  firstBillingMonth: number;
+  firstBillingYear: number;
+  categoryId?: string;
+  personId: PersonId;
+}
+
 export interface UpdateTransactionPatch {
   description?: string;
   amount?: number;
@@ -64,7 +76,11 @@ function roundMoney(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function addMonths(year: number, month: number, offset: number): { year: number; month: number } {
+export function addMonthsToPeriod(
+  year: number,
+  month: number,
+  offset: number
+): { year: number; month: number } {
   const totalMonths = year * 12 + month + offset;
   return {
     year: Math.floor(totalMonths / 12),
@@ -93,6 +109,7 @@ export function buildIncomeTransactions(payload: CreateIncomePayload): Transacti
         personId: payload.personId,
         isRecurring: false,
         createdAt: nowIso,
+        updatedAt: nowIso,
       },
     ];
   }
@@ -112,6 +129,7 @@ export function buildIncomeTransactions(payload: CreateIncomePayload): Transacti
       recurringGroupId: groupId,
       isRecurring: true,
       createdAt: nowIso,
+      updatedAt: nowIso,
     });
   }
   return results;
@@ -121,6 +139,7 @@ export function buildIncomeTransactions(payload: CreateIncomePayload): Transacti
  * Generates a single debit / Pix expense transaction.
  */
 export function buildDebitTransaction(payload: CreateDebitPayload): Transaction {
+  const nowIso = new Date().toISOString();
   return {
     id: generateId('tx'),
     type: 'debit',
@@ -131,7 +150,8 @@ export function buildDebitTransaction(payload: CreateDebitPayload): Transaction 
     billingYear: payload.billingYear,
     categoryId: payload.categoryId,
     personId: payload.personId,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 }
 
@@ -164,7 +184,7 @@ export function buildCreditTransactions(payload: CreateCreditPayload): Transacti
 
   const results: Transaction[] = [];
   for (let i = 0; i < count; i++) {
-    const target = addMonths(payload.firstBillingYear, payload.firstBillingMonth, i);
+    const target = addMonthsToPeriod(payload.firstBillingYear, payload.firstBillingMonth, i);
     const index = i + 1;
     results.push({
       id: generateId('tx'),
@@ -182,6 +202,7 @@ export function buildCreditTransactions(payload: CreateCreditPayload): Transacti
       installmentTotal: count,
       installmentLabel: count > 1 ? `${index}/${count}` : undefined,
       createdAt: nowIso,
+      updatedAt: nowIso,
     });
   }
 
@@ -218,6 +239,48 @@ export function buildFixedTransactions(payload: CreateFixedPayload): Transaction
       recurringGroupId: groupId,
       isRecurring: payload.repeatNextMonths,
       createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Generates fixed-term Loan installments from `startInstallment` up to `totalInstallments`,
+ * rolling cleanly across year boundaries and stopping automatically after the final installment.
+ */
+export function buildLoanTransactions(payload: CreateLoanPayload): Transaction[] {
+  const nowIso = new Date().toISOString();
+  const amount = roundMoney(payload.amount);
+  const total = Math.max(1, Math.min(360, Math.round(payload.totalInstallments || 1)));
+  const start = Math.max(1, Math.min(total, Math.round(payload.startInstallment || 1)));
+  const dueDay = Math.max(1, Math.min(31, Math.round(payload.dueDay || 10)));
+  const groupId = generateId('loan');
+
+  const results: Transaction[] = [];
+  for (let index = start; index <= total; index++) {
+    const offset = index - start;
+    const target = addMonthsToPeriod(payload.firstBillingYear, payload.firstBillingMonth, offset);
+    results.push({
+      id: generateId('tx'),
+      type: 'loan',
+      description: payload.description.trim(),
+      amount,
+      date: buildDateISO(target.year, target.month, dueDay),
+      billingMonth: target.month,
+      billingYear: target.year,
+      categoryId: payload.categoryId || undefined,
+      paymentMethod: 'debit',
+      dueDay,
+      isPaid: false,
+      personId: payload.personId,
+      installmentGroupId: groupId,
+      installmentIndex: index,
+      installmentTotal: total,
+      installmentLabel: `${index}/${total}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
   }
 
@@ -267,6 +330,8 @@ export function updateTransactionsWithScope(
   const target = transactions.find((t) => t.id === targetId);
   if (!target) return transactions;
 
+  const nowIso = new Date().toISOString();
+
   return transactions.map((tx) => {
     const shouldUpdate =
       tx.id === targetId ||
@@ -279,7 +344,7 @@ export function updateTransactionsWithScope(
     const updatedDate =
       tx.id === targetId
         ? patch.date ?? tx.date
-        : tx.type === 'fixed' && patch.dueDay !== undefined
+        : (tx.type === 'fixed' || tx.type === 'loan') && patch.dueDay !== undefined
           ? buildDateISO(tx.billingYear, tx.billingMonth, updatedDueDay ?? 10)
           : tx.date;
 
@@ -301,8 +366,33 @@ export function updateTransactionsWithScope(
       date: updatedDate,
       personId: patch.personId !== undefined ? patch.personId : tx.personId,
       isPaid: tx.id === targetId && patch.isPaid !== undefined ? patch.isPaid : tx.isPaid,
+      updatedAt: nowIso,
     };
   });
+}
+
+/**
+ * Returns the IDs that will be removed by a scoped delete so tombstones can be recorded for sync.
+ */
+export function getDeletedTransactionIdsWithScope(
+  transactions: Transaction[],
+  targetId: string,
+  scope: EditScope
+): string[] {
+  const target = transactions.find((t) => t.id === targetId);
+  if (!target) return [];
+
+  const ids: string[] = [];
+  for (const tx of transactions) {
+    if (
+      tx.id === targetId ||
+      (scope === 'all' && isSameSeries(tx, target)) ||
+      (scope === 'future' && isSameSeries(tx, target) && isTargetOrFuture(tx, target))
+    ) {
+      ids.push(tx.id);
+    }
+  }
+  return ids;
 }
 
 /**
@@ -313,15 +403,7 @@ export function deleteTransactionsWithScope(
   targetId: string,
   scope: EditScope
 ): Transaction[] {
-  const target = transactions.find((t) => t.id === targetId);
-  if (!target) return transactions;
-
-  return transactions.filter((tx) => {
-    if (tx.id === targetId) return false;
-    if (scope === 'all' && isSameSeries(tx, target)) return false;
-    if (scope === 'future' && isSameSeries(tx, target) && isTargetOrFuture(tx, target)) {
-      return false;
-    }
-    return true;
-  });
+  const removedIds = new Set(getDeletedTransactionIdsWithScope(transactions, targetId, scope));
+  if (removedIds.size === 0) return transactions;
+  return transactions.filter((tx) => !removedIds.has(tx.id));
 }

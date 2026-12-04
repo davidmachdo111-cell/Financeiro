@@ -4,7 +4,7 @@ export type IndividualPersonId = 'david' | 'ana';
 
 export type PersonFilter = 'all' | IndividualPersonId;
 
-export type TransactionType = 'income' | 'debit' | 'credit' | 'fixed';
+export type TransactionType = 'income' | 'debit' | 'credit' | 'fixed' | 'loan';
 
 export type FixedPaymentMethod = 'debit' | 'credit';
 
@@ -32,6 +32,7 @@ export interface Profile {
   id: IndividualPersonId;
   name: string;
   color: string;
+  updatedAt?: string;
 }
 
 export interface Category {
@@ -39,6 +40,7 @@ export interface Category {
   name: string;
   monthlyBudget: number;
   color: string;
+  updatedAt?: string;
 }
 
 export interface CreditCard {
@@ -48,6 +50,7 @@ export interface CreditCard {
   closingDay: number;
   dueDay: number;
   color: string;
+  updatedAt?: string;
 }
 
 export interface Transaction {
@@ -76,6 +79,7 @@ export interface Transaction {
   recurringGroupId?: string;
   isRecurring?: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Investment {
@@ -88,6 +92,7 @@ export interface Investment {
   year: number;
   personId: PersonId;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface GoalContribution {
@@ -98,6 +103,7 @@ export interface GoalContribution {
   year: number;
   personId: PersonId;
   note?: string;
+  updatedAt?: string;
 }
 
 export interface FinancialGoal {
@@ -108,6 +114,7 @@ export interface FinancialGoal {
   targetDate: string;
   contributions: GoalContribution[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface FinanceState {
@@ -118,15 +125,21 @@ export interface FinanceState {
   transactions: Transaction[];
   /** Key format: `${cardId}_${year}_${month}` -> boolean */
   cardInvoicePayments: Record<string, boolean>;
+  /** Last update ISO timestamp per card invoice payment key for smart merge */
+  cardInvoicePaymentsUpdatedAt?: Record<string, string>;
   investments: Investment[];
   goals: FinancialGoal[];
   theme: ThemeMode;
   defaultMonthMode: DefaultMonthMode;
+  /** Lightweight tombstone map (entity ID -> ISO deletion timestamp) to avoid resurrecting deleted items */
+  deletedIds?: Record<string, string>;
+  /** Last update ISO timestamp for shared preferences (e.g. defaultMonthMode) */
+  settingsUpdatedAt?: string;
 }
 
 export interface BillItem {
   id: string;
-  kind: 'fixed' | 'card_invoice';
+  kind: 'fixed' | 'loan' | 'card_invoice';
   title: string;
   subtitle: string;
   amount: number;
@@ -139,6 +152,9 @@ export interface BillItem {
   itemCount?: number;
   invoiceKey?: string;
   transaction?: Transaction;
+  installmentLabel?: string;
+  remainingInstallments?: number;
+  remainingTotalAmount?: number;
 }
 
 export interface ToastMessage {

@@ -21,6 +21,8 @@ export function GoalsView() {
     state,
     selectedYear,
     selectedMonth,
+    deviceOwner,
+    syncStatus,
     addGoal,
     updateGoal,
     deleteGoal,
@@ -71,6 +73,7 @@ export function GoalsView() {
 
   const handleSaveGoal = (e: React.FormEvent) => {
     e.preventDefault();
+    if (syncStatus === 'syncing') return;
     const targetAmount = parseMoneyInput(goalTargetInput);
     if (!goalName.trim()) {
       setGoalError('Informe o nome da meta.');
@@ -106,14 +109,14 @@ export function GoalsView() {
     setContribAmountInput('');
     setContribMonth(selectedMonth);
     setContribYear(selectedYear);
-    setContribPerson('casal');
+    setContribPerson(deviceOwner ?? 'casal');
     setContribNote('');
     setContribError('');
   };
 
   const handleSaveContribution = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!contribGoal) return;
+    if (!contribGoal || syncStatus === 'syncing') return;
     const amount = parseMoneyInput(contribAmountInput);
     if (amount <= 0) {
       setContribError('Informe um valor de aporte maior que zero.');
@@ -404,9 +407,14 @@ export function GoalsView() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                  disabled={syncStatus === 'syncing'}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  {editingGoal ? 'Salvar' : 'Criar Meta'}
+                  {syncStatus === 'syncing'
+                    ? 'Salvando...'
+                    : editingGoal
+                      ? 'Salvar'
+                      : 'Criar Meta'}
                 </button>
               </div>
             </form>
@@ -532,9 +540,10 @@ export function GoalsView() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 cursor-pointer"
+                  disabled={syncStatus === 'syncing'}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  Confirmar Aporte
+                  {syncStatus === 'syncing' ? 'Salvando...' : 'Confirmar Aporte'}
                 </button>
               </div>
             </form>

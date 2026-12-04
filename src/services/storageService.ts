@@ -1,5 +1,5 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { FinanceState } from '../types/finance';
+import { FinanceState, IndividualPersonId } from '../types/finance';
 import {
   createInitialFinanceState,
   formatDateBR,
@@ -9,7 +9,30 @@ import {
 import { HOUSEHOLD_ID, isSupabaseConfigured, supabase } from './supabaseClient';
 
 const STORAGE_KEY = 'couple_finance_david_ana_v1';
+const DEVICE_OWNER_STORAGE_KEY = 'couple_finance_device_owner_v1';
 const SUPABASE_TABLE = 'finance_households';
+
+export function loadDeviceOwner(): IndividualPersonId | null {
+  try {
+    const raw = localStorage.getItem(DEVICE_OWNER_STORAGE_KEY);
+    if (raw === 'david' || raw === 'ana') return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDeviceOwner(owner: IndividualPersonId | null): void {
+  try {
+    if (owner === null) {
+      localStorage.removeItem(DEVICE_OWNER_STORAGE_KEY);
+    } else {
+      localStorage.setItem(DEVICE_OWNER_STORAGE_KEY, owner);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface FinanceStorageRepository {
   load(): FinanceState;
@@ -17,9 +40,40 @@ export interface FinanceStorageRepository {
   clear(): FinanceState;
 }
 
+const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
 function sanitizeNumber(value: unknown, fallback = 0): number {
   const num = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(num) ? Math.round(num * 100) / 100 : fallback;
+}
+
+function sanitizeIso(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? value : undefined;
+}
+
+function parseTimestamp(iso?: string): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function pruneDeletedIds(
+  deletedIds?: Record<string, string>,
+  nowMs = Date.now()
+): Record<string, string> {
+  if (!deletedIds || typeof deletedIds !== 'object') return {};
+  const cutoff = nowMs - TOMBSTONE_TTL_MS;
+  const cleaned: Record<string, string> = {};
+  for (const [id, iso] of Object.entries(deletedIds)) {
+    const validIso = sanitizeIso(iso);
+    if (!validIso) continue;
+    if (parseTimestamp(validIso) >= cutoff) {
+      cleaned[id] = validIso;
+    }
+  }
+  return cleaned;
 }
 
 export function normalizeFinanceState(raw: unknown): FinanceState {
@@ -34,6 +88,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
           id: p.id === 'david' || p.id === 'ana' ? p.id : fallback.profiles[idx].id,
           name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : fallback.profiles[idx].name,
           color: typeof p.color === 'string' ? p.color : fallback.profiles[idx].color,
+          updatedAt: sanitizeIso(p.updatedAt),
         }))
       : fallback.profiles;
 
@@ -43,6 +98,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         name: String(c.name || 'Categoria'),
         monthlyBudget: sanitizeNumber(c.monthlyBudget, 0),
         color: typeof c.color === 'string' ? c.color : '#64748B',
+        updatedAt: sanitizeIso(c.updatedAt),
       }))
     : fallback.categories;
 
@@ -54,6 +110,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         closingDay: Math.max(1, Math.min(31, Math.round(sanitizeNumber(c.closingDay, 3)))),
         dueDay: Math.max(1, Math.min(31, Math.round(sanitizeNumber(c.dueDay, 10)))),
         color: typeof c.color === 'string' ? c.color : '#1E293B',
+        updatedAt: sanitizeIso(c.updatedAt),
       }))
     : fallback.cards;
 
@@ -66,6 +123,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         billingYear: Math.round(sanitizeNumber(t.billingYear, new Date().getFullYear())),
         installmentLabel:
           typeof t.installmentLabel === 'string' ? t.installmentLabel : undefined,
+        updatedAt: sanitizeIso(t.updatedAt),
       }))
     : [];
 
@@ -76,6 +134,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         amount: sanitizeNumber(inv.amount, 0),
         month: Math.max(0, Math.min(11, Math.round(sanitizeNumber(inv.month, 0)))),
         year: Math.round(sanitizeNumber(inv.year, new Date().getFullYear())),
+        updatedAt: sanitizeIso(inv.updatedAt),
       }))
     : [];
 
@@ -84,6 +143,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         ...g,
         id: String(g.id),
         targetAmount: sanitizeNumber(g.targetAmount, 0),
+        updatedAt: sanitizeIso(g.updatedAt),
         contributions: Array.isArray(g.contributions)
           ? g.contributions.map((c) => ({
               ...c,
@@ -91,6 +151,7 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
               amount: sanitizeNumber(c.amount, 0),
               month: Math.max(0, Math.min(11, Math.round(sanitizeNumber(c.month, 0)))),
               year: Math.round(sanitizeNumber(c.year, new Date().getFullYear())),
+              updatedAt: sanitizeIso(c.updatedAt),
             }))
           : [],
       }))
@@ -103,6 +164,21 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
         )
       : {};
 
+  const cardInvoicePaymentsUpdatedAt: Record<string, string> = {};
+  if (
+    data.cardInvoicePaymentsUpdatedAt &&
+    typeof data.cardInvoicePaymentsUpdatedAt === 'object'
+  ) {
+    for (const [k, v] of Object.entries(data.cardInvoicePaymentsUpdatedAt)) {
+      const validIso = sanitizeIso(v);
+      if (validIso) {
+        cardInvoicePaymentsUpdatedAt[k] = validIso;
+      }
+    }
+  }
+
+  const deletedIds = pruneDeletedIds(data.deletedIds);
+
   return {
     version: 1,
     profiles,
@@ -110,11 +186,211 @@ export function normalizeFinanceState(raw: unknown): FinanceState {
     cards,
     transactions,
     cardInvoicePayments,
+    cardInvoicePaymentsUpdatedAt,
     investments,
     goals,
     theme: data.theme === 'dark' ? 'dark' : 'light',
     defaultMonthMode:
       data.defaultMonthMode === 'current_month' ? 'current_month' : 'next_month',
+    settingsUpdatedAt: sanitizeIso(data.settingsUpdatedAt),
+    deletedIds,
+  };
+}
+
+interface TimestampedEntity {
+  id: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+function getEntityTs(item: TimestampedEntity): number {
+  return Math.max(parseTimestamp(item.updatedAt), parseTimestamp(item.createdAt));
+}
+
+function mergeCollectionById<T extends TimestampedEntity>(
+  localItems: T[],
+  remoteItems: T[],
+  deletedIds: Record<string, string>,
+  mergeExisting?: (localItem: T, remoteItem: T) => T
+): T[] {
+  const localMap = new Map<string, T>();
+  const remoteMap = new Map<string, T>();
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of localItems) {
+    localMap.set(item.id, item);
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      orderedIds.push(item.id);
+    }
+  }
+
+  for (const item of remoteItems) {
+    remoteMap.set(item.id, item);
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      orderedIds.push(item.id);
+    }
+  }
+
+  const merged: T[] = [];
+
+  for (const id of orderedIds) {
+    const localItem = localMap.get(id);
+    const remoteItem = remoteMap.get(id);
+    const deletedTs = parseTimestamp(deletedIds[id]);
+
+    if (localItem && remoteItem) {
+      const localTs = getEntityTs(localItem);
+      const remoteTs = getEntityTs(remoteItem);
+      if (deletedTs > 0 && deletedTs >= Math.max(localTs, remoteTs)) {
+        continue;
+      }
+      if (mergeExisting) {
+        merged.push(mergeExisting(localItem, remoteItem));
+      } else {
+        merged.push(remoteTs > localTs ? remoteItem : localItem);
+      }
+    } else if (localItem) {
+      const localTs = getEntityTs(localItem);
+      if (deletedTs > 0 && deletedTs >= localTs) {
+        continue;
+      }
+      merged.push(localItem);
+    } else if (remoteItem) {
+      const remoteTs = getEntityTs(remoteItem);
+      if (deletedTs > 0 && deletedTs >= remoteTs) {
+        continue;
+      }
+      merged.push(remoteItem);
+    }
+  }
+
+  return merged;
+}
+
+export function mergeFinanceStates(local: FinanceState, remote: FinanceState): FinanceState {
+  const nowMs = Date.now();
+
+  // 1. Merge tombstones (latest timestamp per ID, pruned to TTL)
+  const combinedDeleted: Record<string, string> = {};
+  const allDeletedKeys = new Set([
+    ...Object.keys(local.deletedIds ?? {}),
+    ...Object.keys(remote.deletedIds ?? {}),
+  ]);
+  for (const id of allDeletedKeys) {
+    const lIso = local.deletedIds?.[id];
+    const rIso = remote.deletedIds?.[id];
+    const lTs = parseTimestamp(lIso);
+    const rTs = parseTimestamp(rIso);
+    const winner = rTs > lTs ? rIso : lIso;
+    if (winner) {
+      combinedDeleted[id] = winner;
+    }
+  }
+  const mergedDeletedIds = pruneDeletedIds(combinedDeleted, nowMs);
+
+  // 2. Merge collections by ID
+  const transactions = mergeCollectionById(
+    local.transactions,
+    remote.transactions,
+    mergedDeletedIds
+  );
+
+  const categories = mergeCollectionById(
+    local.categories,
+    remote.categories,
+    mergedDeletedIds
+  );
+
+  const cards = mergeCollectionById(local.cards, remote.cards, mergedDeletedIds);
+
+  const investments = mergeCollectionById(
+    local.investments,
+    remote.investments,
+    mergedDeletedIds
+  );
+
+  const goals = mergeCollectionById(
+    local.goals,
+    remote.goals,
+    mergedDeletedIds,
+    (localGoal, remoteGoal) => {
+      const base = getEntityTs(remoteGoal) > getEntityTs(localGoal) ? remoteGoal : localGoal;
+      const mergedContributions = mergeCollectionById(
+        localGoal.contributions,
+        remoteGoal.contributions,
+        mergedDeletedIds
+      );
+      return {
+        ...base,
+        contributions: mergedContributions,
+      };
+    }
+  );
+
+  // 3. Merge profiles (keep both 'david' and 'ana', newest updatedAt wins per profile)
+  const profiles = (['david', 'ana'] as const).map((profileId, idx) => {
+    const lProf = local.profiles.find((p) => p.id === profileId) ?? local.profiles[idx];
+    const rProf = remote.profiles.find((p) => p.id === profileId) ?? remote.profiles[idx];
+    if (!lProf) return rProf;
+    if (!rProf) return lProf;
+    return parseTimestamp(rProf.updatedAt) > parseTimestamp(lProf.updatedAt) ? rProf : lProf;
+  });
+
+  // 4. Merge cardInvoicePayments per invoiceKey using timestamps
+  const mergedInvoicePayments: Record<string, boolean> = {};
+  const mergedInvoiceUpdatedAt: Record<string, string> = {};
+  const allInvoiceKeys = new Set([
+    ...Object.keys(local.cardInvoicePayments ?? {}),
+    ...Object.keys(remote.cardInvoicePayments ?? {}),
+  ]);
+
+  for (const key of allInvoiceKeys) {
+    const hasLocal = key in local.cardInvoicePayments;
+    const hasRemote = key in remote.cardInvoicePayments;
+    const lIso = local.cardInvoicePaymentsUpdatedAt?.[key];
+    const rIso = remote.cardInvoicePaymentsUpdatedAt?.[key];
+    const lTs = parseTimestamp(lIso);
+    const rTs = parseTimestamp(rIso);
+
+    if (hasLocal && hasRemote) {
+      if (rTs > lTs) {
+        mergedInvoicePayments[key] = remote.cardInvoicePayments[key];
+        if (rIso) mergedInvoiceUpdatedAt[key] = rIso;
+      } else {
+        mergedInvoicePayments[key] = local.cardInvoicePayments[key];
+        if (lIso) mergedInvoiceUpdatedAt[key] = lIso;
+      }
+    } else if (hasLocal) {
+      mergedInvoicePayments[key] = local.cardInvoicePayments[key];
+      if (lIso) mergedInvoiceUpdatedAt[key] = lIso;
+    } else if (hasRemote) {
+      mergedInvoicePayments[key] = remote.cardInvoicePayments[key];
+      if (rIso) mergedInvoiceUpdatedAt[key] = rIso;
+    }
+  }
+
+  // 5. Settings (defaultMonthMode) by settingsUpdatedAt; theme remains device-local
+  const localSettingsTs = parseTimestamp(local.settingsUpdatedAt);
+  const remoteSettingsTs = parseTimestamp(remote.settingsUpdatedAt);
+  const useRemoteSettings = remoteSettingsTs > localSettingsTs;
+
+  return {
+    version: 1,
+    profiles,
+    categories,
+    cards,
+    transactions,
+    cardInvoicePayments: mergedInvoicePayments,
+    cardInvoicePaymentsUpdatedAt: mergedInvoiceUpdatedAt,
+    investments,
+    goals,
+    theme: local.theme,
+    defaultMonthMode: useRemoteSettings ? remote.defaultMonthMode : local.defaultMonthMode,
+    settingsUpdatedAt: useRemoteSettings ? remote.settingsUpdatedAt : local.settingsUpdatedAt,
+    deletedIds: mergedDeletedIds,
   };
 }
 
@@ -161,10 +437,11 @@ export interface RemoteHouseholdRow {
 export async function fetchRemoteState(): Promise<{
   ok: boolean;
   state: FinanceState | null;
+  updatedAt: string | null;
   error?: string;
 }> {
   if (!isSupabaseConfigured || !supabase) {
-    return { ok: false, state: null, error: 'Supabase não configurado' };
+    return { ok: false, state: null, updatedAt: null, error: 'Supabase não configurado' };
   }
 
   const { data, error } = await supabase
@@ -174,44 +451,133 @@ export async function fetchRemoteState(): Promise<{
     .maybeSingle();
 
   if (error) {
-    return { ok: false, state: null, error: error.message };
+    return { ok: false, state: null, updatedAt: null, error: error.message };
   }
 
   if (!data || !data.state) {
-    return { ok: true, state: null };
+    return { ok: true, state: null, updatedAt: data?.updated_at ?? null };
   }
 
-  return { ok: true, state: normalizeFinanceState(data.state) };
+  return {
+    ok: true,
+    state: normalizeFinanceState(data.state),
+    updatedAt: typeof data.updated_at === 'string' ? data.updated_at : null,
+  };
 }
 
 export async function upsertRemoteState(
   state: FinanceState,
   clientId: string
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; serverUpdatedAt: string | null; error?: string }> {
   if (!isSupabaseConfigured || !supabase) {
-    return { ok: false, error: 'Supabase não configurado' };
+    return { ok: false, serverUpdatedAt: null, error: 'Supabase não configurado' };
   }
 
-  const { error } = await supabase.from(SUPABASE_TABLE).upsert(
-    {
-      household_id: HOUSEHOLD_ID,
-      state,
-      updated_by: clientId,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'household_id' }
-  );
+  const { data, error } = await supabase
+    .from(SUPABASE_TABLE)
+    .upsert(
+      {
+        household_id: HOUSEHOLD_ID,
+        state,
+        updated_by: clientId,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'household_id' }
+    )
+    .select('updated_at')
+    .single();
 
   if (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, serverUpdatedAt: null, error: error.message };
   }
 
-  return { ok: true };
+  return {
+    ok: true,
+    serverUpdatedAt: typeof data?.updated_at === 'string' ? data.updated_at : null,
+  };
+}
+
+export async function syncRemoteStateWithMerge(
+  localState: FinanceState,
+  clientId: string,
+  lastKnownServerUpdatedAt: string | null
+): Promise<{
+  ok: boolean;
+  state: FinanceState;
+  merged: boolean;
+  serverUpdatedAt: string | null;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      ok: false,
+      state: localState,
+      merged: false,
+      serverUpdatedAt: lastKnownServerUpdatedAt,
+      error: 'Supabase não configurado',
+    };
+  }
+
+  const { data: currentRow, error: fetchError } = await supabase
+    .from(SUPABASE_TABLE)
+    .select('household_id, state, updated_by, updated_at')
+    .eq('household_id', HOUSEHOLD_ID)
+    .maybeSingle();
+
+  if (fetchError) {
+    return {
+      ok: false,
+      state: localState,
+      merged: false,
+      serverUpdatedAt: lastKnownServerUpdatedAt,
+      error: fetchError.message,
+    };
+  }
+
+  let stateToWrite = localState;
+  let merged = false;
+
+  const currentServerUpdatedAt =
+    typeof currentRow?.updated_at === 'string' ? currentRow.updated_at : null;
+
+  const hasNewerServerVersion = Boolean(
+    currentRow?.state &&
+      currentServerUpdatedAt &&
+      (!lastKnownServerUpdatedAt || currentServerUpdatedAt !== lastKnownServerUpdatedAt)
+  );
+
+  if (hasNewerServerVersion && currentRow?.state) {
+    const remoteState = normalizeFinanceState(currentRow.state);
+    stateToWrite = mergeFinanceStates(localState, remoteState);
+    merged = true;
+  }
+
+  const saveResult = await upsertRemoteState(stateToWrite, clientId);
+  if (!saveResult.ok) {
+    return {
+      ok: false,
+      state: stateToWrite,
+      merged,
+      serverUpdatedAt: currentServerUpdatedAt ?? lastKnownServerUpdatedAt,
+      error: saveResult.error,
+    };
+  }
+
+  return {
+    ok: true,
+    state: stateToWrite,
+    merged,
+    serverUpdatedAt: saveResult.serverUpdatedAt ?? currentServerUpdatedAt,
+  };
 }
 
 export interface RemoteSyncHandlers {
   clientId: string;
-  onRemoteState: (remoteState: FinanceState, eventType: 'INSERT' | 'UPDATE') => void;
+  onRemoteState: (
+    remoteState: FinanceState,
+    eventType: 'INSERT' | 'UPDATE',
+    serverUpdatedAt: string | null
+  ) => void;
   onRemoteDelete: () => void;
   onStatusChange?: (status: 'SUBSCRIBED' | 'ERROR' | 'CLOSED') => void;
 }
@@ -244,7 +610,11 @@ export function subscribeToRemoteState(handlers: RemoteSyncHandlers): (() => voi
             return;
           }
           if (row.state) {
-            handlers.onRemoteState(normalizeFinanceState(row.state), payload.eventType);
+            handlers.onRemoteState(
+              normalizeFinanceState(row.state),
+              payload.eventType,
+              typeof row.updated_at === 'string' ? row.updated_at : null
+            );
           }
         }
       }
@@ -314,6 +684,7 @@ export function exportTransactionsCsv(state: FinanceState): void {
     debit: 'Débito/Pix',
     credit: 'Cartão de Crédito',
     fixed: 'Conta Fixa',
+    loan: 'Empréstimo',
   };
 
   const headers = [
@@ -343,9 +714,11 @@ export function exportTransactionsCsv(state: FinanceState): void {
         ? cardMap.get(t.cardId || '') || 'Crédito'
         : t.type === 'income'
           ? 'Recebimento'
-          : 'Débito/Pix';
+          : t.type === 'loan'
+            ? 'Empréstimo'
+            : 'Débito/Pix';
     const status =
-      t.type === 'fixed' && t.paymentMethod !== 'credit'
+      (t.type === 'fixed' && t.paymentMethod !== 'credit') || t.type === 'loan'
         ? t.isPaid
           ? 'Pago'
           : 'Pendente'
